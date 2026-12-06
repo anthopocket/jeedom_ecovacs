@@ -25,6 +25,8 @@ try:
     from deebot_client.models import DeviceInfo, State, CleanAction
     from deebot_client.mqtt_client import MqttClient, create_mqtt_config
     from deebot_client.util import md5
+    from deebot_client.models import AccountCredentials
+    from deebot_client.exceptions import DeviceVerificationRequiredError, InvalidAuthenticationError
     from deebot_client.events import (
         AvailabilityEvent, BatteryEvent, CleanLogEvent, ErrorEvent,
         FanSpeedEvent, LifeSpanEvent, NetworkInfoEvent, StateEvent,
@@ -408,6 +410,8 @@ async def main():
     parser.add_argument("--login",      required=True)
     parser.add_argument("--password",   required=True)
     parser.add_argument("--country",    default="FR")
+    parser.add_argument("--account-token", default="")
+    parser.add_argument("--account-uid",   default="")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -447,10 +451,39 @@ async def main():
         rest_config = create_rest_config(
             http_session, device_id=device_id, alpha_2_country=args.country.upper(),
         )
-        auth = Authenticator(rest_config, args.login, md5(args.password))
+        account = None
+        if args.account_token and args.account_uid:
+            account = AccountCredentials(access_token=args.account_token, user_id=args.account_uid)
+            logger.info("Jeton de compte Ecovacs mémorisé trouvé (connexion sans mot de passe).")
+        auth = Authenticator(rest_config, args.login, md5(args.password),
+                             account_credentials=account)
+
+        async def _on_account_credentials(acc):
+            # Ecovacs a délivré un nouveau jeton de compte → on le mémorise côté Jeedom
+            await _post_callback(http_session, args.callback, args.apikey, {
+                "type": "account_credentials", "login": args.login,
+                "access_token": acc.access_token, "user_id": acc.user_id,
+            })
+        auth.subscribe_account_credentials(_on_account_credentials)
+
         try:
             await auth.authenticate()
             logger.info("Authentification réussie.")
+        except DeviceVerificationRequiredError:
+            logger.error(
+                "Ecovacs demande la vérification de cet appareil (code 1013). "
+                "Allez dans Plugins > Ecovacs > Configuration, cliquez sur « Envoyer le code », "
+                "puis saisissez le code reçu par e-mail et cliquez sur « Valider ». "
+                "Le démon reste en attente sans redémarrer en boucle."
+            )
+            await _post_callback(http_session, args.callback, args.apikey, {
+                "type": "verification_required", "login": args.login,
+            })
+            await stop_event.wait()
+            return
+        except InvalidAuthenticationError as exc:
+            logger.error("Identifiants Ecovacs refusés : %s", exc)
+            sys.exit(1)
         except Exception as exc:
             logger.error("Échec authentification : %s", exc)
             sys.exit(1)

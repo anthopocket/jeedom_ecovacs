@@ -1,2 +1,2 @@
-deebot-client>=18.0.0
+deebot-client>=18.7.0
 aiohttp>=3.9.0

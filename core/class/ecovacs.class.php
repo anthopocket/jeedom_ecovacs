@@ -16,7 +16,7 @@ class ecovacs extends eqLogic {
 		$py_ver = shell_exec(escapeshellarg($venv_python) . ' --version 2>&1');
 		if (strpos($py_ver, '3.14') === false) return $return;
 		$pkg = shell_exec(escapeshellarg($venv_python) . ' -m pip show deebot-client 2>/dev/null');
-		if (preg_match('/^Version:\s*(\d+)\./m', $pkg, $m) && intval($m[1]) >= 18) {
+		if (preg_match('/^Version:\s*(\d+)\.(\d+)/m', $pkg, $m) && (intval($m[1]) > 18 || (intval($m[1]) == 18 && intval($m[2]) >= 7))) {
 			$return['state'] = 'ok';
 		}
 		return $return;
@@ -55,7 +55,7 @@ class ecovacs extends eqLogic {
 		$dep = self::dependancy_info();
 		if ($dep['state'] !== 'ok') {
 			$return['launchable']         = 'nok';
-			$return['launchable_message'] = __('Dependances non installees (Python 3.14 + deebot-client 18.x). Relancez les dependances.', __FILE__);
+			$return['launchable_message'] = __('Dependances non installees (Python 3.14 + deebot-client 18.7+). Relancez les dependances.', __FILE__);
 			return $return;
 		}
 		if (config::byKey('login', __CLASS__) == '' || config::byKey('password', __CLASS__) == '') {
@@ -88,6 +88,11 @@ class ecovacs extends eqLogic {
 		$cmd .= ' --callback '   . escapeshellarg($callback);
 		$cmd .= ' --login '      . escapeshellarg(config::byKey('login',    __CLASS__));
 		$cmd .= ' --password '   . escapeshellarg(config::byKey('password', __CLASS__));
+		$token = self::_getAccountCredentials();
+		if ($token !== null) {
+			$cmd .= ' --account-token ' . escapeshellarg($token['access_token']);
+			$cmd .= ' --account-uid '   . escapeshellarg($token['user_id']);
+		}
 		$cmd .= ' --socketport ' . intval(config::byKey('socketport', __CLASS__, 55009));
 		$cmd .= ' --loglevel '   . ($_debug ? 'debug' : 'warning');
 		$cmd .= ' --pid '        . $pid_file;
@@ -113,7 +118,93 @@ class ecovacs extends eqLogic {
 		@exec("pkill -f 'ecovacsCmd.py'");
 	}
 
+	/* ── Vérification d'appareil Ecovacs (erreur 1013) ───────────────────── */
+
+	/** Jeton de compte mémorisé, seulement s'il correspond à l'email configuré */
+	private static function _getAccountCredentials() {
+		$acc = config::byKey('account_credentials', __CLASS__, '');
+		if (!is_array($acc) || empty($acc['access_token']) || empty($acc['user_id'])) return null;
+		if (!isset($acc['login']) || $acc['login'] !== config::byKey('login', __CLASS__)) return null;
+		return $acc;
+	}
+
+	private static function _saveAccountCredentials($login, $token, $uid) {
+		config::save('account_credentials', array(
+			'login' => $login, 'access_token' => $token, 'user_id' => $uid, 'date' => date('Y-m-d H:i:s'),
+		), __CLASS__);
+	}
+
+	/** Lance resources/ecovacsVerify.py ; $action = send | verify */
+	public static function deviceVerification($action, $code = '') {
+		$login    = config::byKey('login', __CLASS__);
+		$password = config::byKey('password', __CLASS__);
+		if ($login == '' || $password == '') {
+			throw new Exception(__('Renseignez et sauvegardez d\'abord l\'email et le mot de passe', __FILE__));
+		}
+		$path   = realpath(dirname(__FILE__) . '/../../resources');
+		$python = $path . '/python_venv/bin/python3';
+		if (!file_exists($python)) {
+			throw new Exception(__('Dépendances non installées', __FILE__));
+		}
+		$cmd = 'timeout 60 ' . escapeshellarg($python) . ' ' . escapeshellarg($path . '/ecovacsVerify.py')
+		     . ' --action '   . escapeshellarg($action)
+		     . ' --login '    . escapeshellarg($login)
+		     . ' --password ' . escapeshellarg($password)
+		     . ' --country '  . escapeshellarg(config::byKey('country', __CLASS__, 'FR'));
+		if ($action === 'verify') {
+			$cmd .= ' --code ' . escapeshellarg(trim($code));
+		}
+		log::add('ecovacs', 'debug', 'Vérification appareil : lancement action=' . $action);
+		$out = array();
+		$rc  = 0;
+		exec($cmd . ' 2>&1', $out, $rc);
+		$last = count($out) > 0 ? trim($out[count($out) - 1]) : '';
+		$res  = json_decode($last, true);
+		if (!is_array($res)) {
+			log::add('ecovacs', 'error', 'Vérification appareil : sortie inattendue (code ' . $rc . ') : ' . implode(' | ', $out));
+			throw new Exception(__('Réponse invalide du script de vérification, voir le log ecovacs', __FILE__) . ' : ' . substr(implode(' ', $out), -300));
+		}
+		if (!isset($res['error'])) $res['error'] = '';
+		if (empty($res['ok'])) {
+			log::add('ecovacs', 'error', 'Vérification appareil (' . $action . ') : ' . $res['error']);
+			throw new Exception($res['error']);
+		}
+		if ($action === 'send') {
+			if (isset($res['status']) && $res['status'] === 'not_required') {
+				if (!empty($res['access_token']) && !empty($res['user_id'])) {
+					self::_saveAccountCredentials($login, $res['access_token'], $res['user_id']);
+				}
+				message::removeAll('ecovacs', 'verification_required');
+				log::add('ecovacs', 'info', 'Vérification appareil : connexion acceptée par Ecovacs, aucun code nécessaire.');
+				return 'not_required';
+			}
+			log::add('ecovacs', 'info', 'Vérification appareil : code envoyé par e-mail.');
+			return 'code_sent';
+		}
+		if ($action === 'verify') {
+			self::_saveAccountCredentials($login, $res['access_token'], $res['user_id']);
+			log::add('ecovacs', 'info', 'Appareil vérifié chez Ecovacs, jeton mémorisé. Redémarrage du démon.');
+			message::removeAll('ecovacs', 'verification_required');
+			if (self::deamon_info()['launchable'] === 'ok') {
+				self::deamon_start();
+			}
+		}
+		return true;
+	}
+
 	public static function callback($_params) {
+		$cbType = isset($_params['type']) ? $_params['type'] : '';
+		if ($cbType === 'account_credentials') {
+			if (!empty($_params['access_token']) && !empty($_params['user_id'])) {
+				self::_saveAccountCredentials($_params['login'], $_params['access_token'], $_params['user_id']);
+				log::add('ecovacs', 'debug', 'Nouveau jeton de compte Ecovacs mémorisé');
+			}
+			return;
+		}
+		if ($cbType === 'verification_required') {
+			message::add('ecovacs', __('Ecovacs demande une vérification de l\'appareil : Plugins > Ecovacs > Configuration > « Envoyer le code », puis saisissez le code reçu par e-mail.', __FILE__), '', 'verification_required');
+			return;
+		}
 		$did = isset($_params['did']) ? $_params['did'] : (isset($_params['device_id']) ? $_params['device_id'] : '');
 		if ($did === '') {
 			log::add('ecovacs', 'warning', 'Callback sans did');

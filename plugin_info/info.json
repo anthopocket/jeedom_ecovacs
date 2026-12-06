@@ -1,7 +1,7 @@
 {
 	"id": "ecovacs",
 	"name": "Ecovacs",
-	"pluginVersion": "1.0.0",
+	"pluginVersion": "1.1.0",
 	"description": {
 		"fr_FR": "Plugin pour aspirateurs robots Ecovacs (T30C, T20, X2 et modèles MQTT). Démon temps réel, création automatique des commandes.",
 		"en_US": "Plugin for Ecovacs robot vacuums (T30C, T20, X2 and MQTT models). Real-time daemon, automatic command creation."
@@ -12,7 +12,7 @@
 	"category": "devicecommunication",
 	"hasDependency": true,
 	"hasOwnDeamon": true,
-	"maxDependancyInstallTime": 10,
+	"maxDependancyInstallTime": 60,
 	"changelog": "https://github.com/",
 	"documentation": "https://github.com/",
 	"compatibility": [

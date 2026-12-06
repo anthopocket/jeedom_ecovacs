@@ -14,6 +14,11 @@ PYTHON_TARGET="${PYENV_ROOT}/versions/${PYTHON_VERSION}/bin/python3"
 log()  { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 fail() { log "ERREUR : $*"; exit 1; }
 
+# Jeedom affiche « En cours » tant que le fichier de progression existe :
+# on le supprime toujours en sortie (succès comme échec).
+trap 'rm -f "$PROGRESS_FILE"' EXIT
+
+mkdir -p "$(dirname "$PROGRESS_FILE")"
 echo 0 > "$PROGRESS_FILE"
 log "=== Début installation dépendances Ecovacs ==="
 log "Répertoire  : ${SCRIPT_DIR}"
@@ -56,7 +61,8 @@ echo 18 > "$PROGRESS_FILE"
 if [ -f "${PYTHON_TARGET}" ]; then
     log "Python ${PYTHON_VERSION} déjà installé : $(${PYTHON_TARGET} --version 2>&1)"
 else
-    log "Compilation de Python ${PYTHON_VERSION} (5-15 min)…"
+    export MAKE_OPTS="-j$(nproc)"
+    log "Compilation de Python ${PYTHON_VERSION} sur $(nproc) cœur(s) (10-60 min selon la machine)…"
     "${PYENV_ROOT}/bin/pyenv" install "${PYTHON_VERSION}" \
         || fail "Échec compilation Python ${PYTHON_VERSION}"
     log "Python ${PYTHON_VERSION} OK : $(${PYTHON_TARGET} --version 2>&1)"
@@ -103,9 +109,9 @@ log "Installation aiohttp…"
 echo 75 > "$PROGRESS_FILE"
 log "aiohttp : $("${VENV_PYTHON}" -c 'import aiohttp; print(aiohttp.__version__)' 2>&1)"
 
-# ── Étape 8 : deebot-client 18.x ─────────────────────────────────────────────
-log "Installation deebot-client>=18.0.0…"
-"${VENV_PIP}" install --quiet --upgrade "deebot-client>=18.0.0" \
+# ── Étape 8 : deebot-client 18.7+ ─────────────────────────────────────────────
+log "Installation deebot-client>=18.7.0…"
+"${VENV_PIP}" install --quiet --upgrade "deebot-client>=18.7.0" \
     || fail "Impossible d'installer deebot-client"
 echo 92 > "$PROGRESS_FILE"
 log "deebot-client : $("${VENV_PYTHON}" -c 'import deebot_client; print(getattr(deebot_client,"__version__","?"))' 2>&1)"
@@ -118,6 +124,8 @@ from deebot_client.events.water_info import WaterAmount, WaterAmountEvent, Water
 from deebot_client.api_client import ApiClient, Devices
 from deebot_client.mqtt_client import MqttClient
 from deebot_client.device import Device
+from deebot_client.models import AccountCredentials
+from deebot_client.exceptions import DeviceVerificationRequiredError
 print('OK – tous les imports validés')
 " || fail "Vérification finale des imports échouée"
 
@@ -127,3 +135,5 @@ log "    Python     : $("${VENV_PYTHON}" --version 2>&1)"
 DEEBOT_VER=$("${VENV_PYTHON}" -m pip show deebot-client 2>/dev/null | grep "^Version" | cut -d' ' -f2)
 log "    deebot     : ${DEEBOT_VER}"
 log "    aiohttp    : $("${VENV_PYTHON}" -c 'import aiohttp; print(aiohttp.__version__)' 2>&1)"
+rm -f "$PROGRESS_FILE"
+exit 0
